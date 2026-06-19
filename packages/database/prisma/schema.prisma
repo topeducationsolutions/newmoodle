@@ -1,0 +1,308 @@
+// PEI — Prisma Schema
+// Supabase (PostgreSQL) ile çalışır
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum Role {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum QuestionType {
+  MULTIPLE_CHOICE  // A, B, C, D seçenekli
+  SHORT_ANSWER     // Metin/sayı cevaplı
+}
+
+enum QuizMode {
+  PRACTICE
+  TIMED
+  ADAPTIVE
+  TOPIC
+}
+
+enum AssignmentStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+enum ExamSource {
+  SAT
+  IB_HL
+  IB_SL
+  MYP
+  CUSTOM
+}
+
+// ============================================
+// USER
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  password      String?   // hashed, null if OAuth
+  role          Role      @default(STUDENT)
+  level         String?   // "SAT" | "IB_SL" | "IB_HL" | "MYP"
+  targetScore   Int?      // SAT hedef puanı
+  language      String    @default("TR") // "TR" | "EN"
+  streakDays    Int       @default(0)
+  lastActiveAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  progress      Progress[]
+  quizSessions  QuizSession[]
+  attempts      QuizAttempt[]
+  assignments   AssignmentStudent[]
+  aiUsage       AiUsageLog[]
+
+  @@map("users")
+}
+
+// ============================================
+// QUESTION
+// ============================================
+
+model Question {
+  id          String       @id @default(cuid())
+  type        QuestionType @default(MULTIPLE_CHOICE)
+  textEN      String       // İngilizce soru (zorunlu)
+  textTR      String?      // Türkçe soru (opsiyonel)
+  formula     String?      // LaTeX veya plain math
+  imageUrl    String?      // Görsel varsa (PDF'den kesilen)
+  options     Json?        // MULTIPLE_CHOICE: [{"letter":"A","text":"..."}] | SHORT_ANSWER: null
+  answer      String       // MC: "A"|"B"|"C"|"D" | Short answer: "42" veya "x=3"
+  explanation String?    // Çözüm açıklaması (EN)
+  explanationTR String?  // Çözüm açıklaması (TR)
+  topic       String     // "Algebra" | "Geometry" | "Statistics" vb.
+  subtopic    String?    // "Linear Equations" | "Quadratics" vb.
+  difficulty  Difficulty @default(MEDIUM)
+  source      ExamSource @default(SAT)
+  tags        String[]   @default([])
+  isActive    Boolean    @default(true)
+  createdBy   String?    // userId (öğretmen tarafından eklendiyse)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // Relations
+  attempts    QuizAttempt[]
+  sessionItems QuizSessionItem[]
+
+  @@map("questions")
+}
+
+// ============================================
+// QUIZ SESSION
+// ============================================
+
+model QuizSession {
+  id          String     @id @default(cuid())
+  userId      String
+  mode        QuizMode   @default(PRACTICE)
+  topic       String?    // TOPIC modunda belirli konu
+  source      ExamSource?
+  totalQuestions Int     @default(0)
+  correctCount   Int     @default(0)
+  startedAt   DateTime   @default(now())
+  completedAt DateTime?
+  timeSpent   Int?       // saniye (toplam)
+
+  // Relations
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       QuizSessionItem[]
+  attempts    QuizAttempt[]
+
+  @@map("quiz_sessions")
+}
+
+model QuizSessionItem {
+  id         String      @id @default(cuid())
+  sessionId  String
+  questionId String
+  order      Int
+  session    QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  question   Question    @relation(fields: [questionId], references: [id])
+
+  @@unique([sessionId, questionId])
+  @@map("quiz_session_items")
+}
+
+// ============================================
+// QUIZ ATTEMPT (her soru için cevap kaydı)
+// ============================================
+
+model QuizAttempt {
+  id          String      @id @default(cuid())
+  userId      String
+  questionId  String
+  sessionId   String?
+  selected    String      // Seçilen şık: "A" | "B" | "C" | "D"
+  correct     Boolean
+  timeSpent   Int?        // saniye
+  aiHintUsed  Boolean     @default(false)
+  hintsCount  Int         @default(0)
+  createdAt   DateTime    @default(now())
+
+  // Relations
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  question    Question    @relation(fields: [questionId], references: [id])
+  session     QuizSession? @relation(fields: [sessionId], references: [id])
+
+  @@map("quiz_attempts")
+}
+
+// ============================================
+// PROGRESS (konu bazlı istatistik)
+// ============================================
+
+model Progress {
+  id        String   @id @default(cuid())
+  userId    String
+  topic     String
+  source    ExamSource @default(SAT)
+  correct   Int      @default(0)
+  total     Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topic, source])
+  @@map("progress")
+}
+
+// ============================================
+// ASSIGNMENT (ödev)
+// ============================================
+
+model Assignment {
+  id          String           @id @default(cuid())
+  title       String
+  description String?
+  teacherId   String
+  dueDate     DateTime?
+  allowHints  Boolean          @default(true)
+  status      AssignmentStatus @default(DRAFT)
+  questionIds String[]         @default([]) // soru id listesi
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  // Relations
+  students    AssignmentStudent[]
+
+  @@map("assignments")
+}
+
+model AssignmentStudent {
+  id           String     @id @default(cuid())
+  assignmentId String
+  userId       String
+  completedAt  DateTime?
+  score        Int?
+
+  // Relations
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, userId])
+  @@map("assignment_students")
+}
+
+// ============================================
+// AI USAGE LOG (maliyet kontrolü)
+// ============================================
+
+model AiUsageLog {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // "hint" | "explanation" | "generate" | "weekly_report"
+  tokens    Int?
+  createdAt DateTime @default(now())
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("ai_usage_logs")
+}
+
+// ============================================
+// TEST (ZIP'ten oluşturulan soru seti)
+// ============================================
+
+model Test {
+  id          String          @id @default(cuid())
+  name        String          // ZIP folder adı → test adı
+  source      ExamSource      @default(SAT)
+  createdBy   String          // userId
+  isFinalized Boolean         @default(false) // review tamamlandı mı
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // Relations
+  pending     PendingQuestion[]
+
+  @@map("tests")
+}
+
+// ============================================
+// PENDING QUESTION (review bekleyen görsel soru)
+// ============================================
+
+enum PendingStatus {
+  PENDING    // AI analiz etti, öğretmen henüz onaylamadı
+  APPROVED   // Onaylandı, Question tablosuna eklendi
+  SKIPPED    // Atlandı
+}
+
+model PendingQuestion {
+  id           String        @id @default(cuid())
+  testId       String
+  order        Int           // 1.png → order: 1
+  imageUrl     String        // Supabase Storage URL
+
+  // AI tespiti (otomatik dolu gelir, öğretmen değiştirebilir)
+  detectedType QuestionType? // Claude Vision'ın tespiti
+  detectedText String?       // Görselden okunan soru metni (varsa)
+  detectedOpts Json?         // Görselden okunan seçenekler (varsa)
+
+  // Öğretmen doldurur (review ekranında)
+  type         QuestionType  @default(MULTIPLE_CHOICE)
+  answer       String?       // Onaylanan cevap
+  explanation  String?
+  topic        String?
+  subtopic     String?
+  difficulty   Difficulty    @default(MEDIUM)
+  tags         String[]      @default([])
+
+  status       PendingStatus @default(PENDING)
+  questionId   String?       // APPROVED olduktan sonra oluşan Question.id
+
+  createdAt    DateTime      @default(now())
+
+  // Relations
+  test         Test          @relation(fields: [testId], references: [id], onDelete: Cascade)
+
+  @@map("pending_questions")
+}
